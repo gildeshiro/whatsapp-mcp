@@ -34,6 +34,7 @@ type Client struct {
 	mediaConfig      MediaConfig
 	whisperConfig    WhisperConfig
 	transcribeConfig TranscribeConfig
+	retry            *mediaRetryState // phone re-upload fallback for expired CDN media
 	log              waLog.Logger
 	logFile          *os.File
 	historySyncChans map[string]chan bool // tracks pending sync requests by chat JID
@@ -144,6 +145,7 @@ func NewClient(store *storage.MessageStore, mediaStore *storage.MediaStore, tran
 		mediaConfig:      mediaConfig,
 		whisperConfig:    LoadWhisperConfig(),
 		transcribeConfig: LoadTranscribeConfig(),
+		retry:            newMediaRetryState(LoadMediaRetryConfig(), waClient.SendMediaRetryReceipt),
 		log:              logger,
 		logFile:          logFile,
 		historySyncChans: make(map[string]chan bool),
@@ -152,6 +154,9 @@ func NewClient(store *storage.MessageStore, mediaStore *storage.MediaStore, tran
 	}
 
 	waClient.AddEventHandler(client.eventHandler)
+
+	logger.Infof("Media retry (download from phone): enabled=%v timeout=%s min_interval=%s",
+		client.retry.cfg.Enabled, client.retry.cfg.Timeout, client.retry.cfg.MinInterval)
 
 	logger.Infof("Transcription backend: %s (openrouter_key=%v, model=%s, batch_concurrency=%d)",
 		client.transcribeConfig.Backend,

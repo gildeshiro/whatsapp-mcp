@@ -38,6 +38,8 @@ func (c *Client) eventHandler(evt any) {
 		c.log.Infof("Successfully paired device")
 	case *events.GroupInfo:
 		c.handleGroupInfo(v)
+	case *events.MediaRetry:
+		c.handleMediaRetry(v)
 	case *events.LabelEdit:
 		if c.labelStore != nil {
 			name := v.Action.GetName()
@@ -542,7 +544,8 @@ func (c *Client) handleMessage(evt *events.Message) {
 					if err != nil {
 						c.log.Errorf("Failed to download media %s: %v", msgID, err)
 						// update status based on error type
-						if errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith404) ||
+						if errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith403) ||
+							errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith404) ||
 							errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith410) {
 							c.mediaStore.UpdateDownloadStatus(msgID, "expired", nil, err)
 						} else {
@@ -882,7 +885,8 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 					if err != nil {
 						c.log.Errorf("Failed to download history media %s: %v", meta.MessageID, err)
 						// update status based on error type
-						if errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith404) ||
+						if errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith403) ||
+							errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith404) ||
 							errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith410) {
 							c.mediaStore.UpdateDownloadStatus(meta.MessageID, "expired", nil, err)
 						} else {

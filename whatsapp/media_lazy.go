@@ -22,8 +22,35 @@ import (
 
 // cdnBase is the WhatsApp media CDN host. The encrypted media URL is
 // cdnBase + media_metadata.direct_path (which already carries auth params
-// like ?ccb=...&oh=...&oe=...).
-const cdnBase = "https://mmg.whatsapp.net"
+// like ?ccb=...&oh=...&oe=...). A var only so tests can point it at a fake.
+var cdnBase = "https://mmg.whatsapp.net"
+
+// cdnStatusError is returned by fetchCDN for any non-200 answer.
+type cdnStatusError struct {
+	StatusCode int
+}
+
+func (e *cdnStatusError) Error() string {
+	if isExpiredCDNStatus(e.StatusCode) {
+		return fmt.Sprintf("CDN returned %d (media expired or revoked)", e.StatusCode)
+	}
+	return fmt.Sprintf("CDN returned %d", e.StatusCode)
+}
+
+// isExpiredCDNStatus reports whether a CDN status means the signed URL is
+// dead. 403 is what WhatsApp actually returns once `oe=` passes; 404/410 are
+// the documented variants. All three are fixed by a media retry, not by
+// re-requesting the same path.
+func isExpiredCDNStatus(code int) bool {
+	return code == http.StatusForbidden || code == http.StatusNotFound || code == http.StatusGone
+}
+
+// isExpiredCDNError reports whether err (possibly wrapped) is an expired-URL
+// CDN answer.
+func isExpiredCDNError(err error) bool {
+	var se *cdnStatusError
+	return errors.As(err, &se) && isExpiredCDNStatus(se.StatusCode)
+}
 
 // hkdfInfoForMime returns the HKDF "info" string WhatsApp uses to derive
 // per-mime keys from a media_key. Mirrors the logic in download_audio.py
@@ -84,8 +111,9 @@ func pkcs7Unpad(b []byte) ([]byte, error) {
 	return b[:len(b)-pad], nil
 }
 
-// fetchCDN downloads the encrypted blob for a direct_path. WhatsApp's CDN
-// returns 404 once the URL's `oe=` expiry passes.
+// fetchCDN downloads the encrypted blob for a direct_path. Once the URL's
+// `oe=` expiry passes, WhatsApp's CDN answers 403 (sometimes 404/410); every
+// non-200 answer comes back as *cdnStatusError.
 func fetchCDN(ctx context.Context, directPath string) ([]byte, error) {
 	url := cdnBase + directPath
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -102,11 +130,8 @@ func fetchCDN(ctx context.Context, directPath string) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
-		return nil, fmt.Errorf("CDN returned %d (media expired or revoked)", resp.StatusCode)
-	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("CDN returned %d", resp.StatusCode)
+		return nil, &cdnStatusError{StatusCode: resp.StatusCode}
 	}
 
 	data, err := io.ReadAll(resp.Body)
@@ -204,12 +229,12 @@ func (c *Client) persistDecrypted(meta *storage.MediaMetadata, plaintext []byte)
 
 // EnsureMediaDownloadResult describes the outcome of EnsureMediaDownloaded.
 type EnsureMediaDownloadResult struct {
-	FilePath          string // relative path under data/media/
-	AbsolutePath      string // absolute path on disk
-	WasAlreadyOnDisk  bool   // true if no fetch was needed
-	BytesWritten      int    // size of decrypted plaintext (0 if was_already_on_disk)
-	ExistingStatus    string // download_status before this call
-	ResolvedMimeType  string // helps callers pick subsequent processing
+	FilePath         string // relative path under data/media/
+	AbsolutePath     string // absolute path on disk
+	WasAlreadyOnDisk bool   // true if no fetch was needed
+	BytesWritten     int    // size of decrypted plaintext (0 if was_already_on_disk)
+	ExistingStatus   string // download_status before this call
+	ResolvedMimeType string // helps callers pick subsequent processing
 }
 
 // EnsureMediaDownloaded guarantees the media for messageID is decrypted and
@@ -219,8 +244,14 @@ type EnsureMediaDownloadResult struct {
 // decrypts, writes to disk, and updates download_status to 'downloaded'.
 //
 // force=true bypasses the on-disk check and always re-downloads (use when
-// you suspect the file is corrupt). On CDN expiration (404/410), the
-// download_status is moved to 'expired' so callers don't keep retrying.
+// you suspect the file is corrupt); it also re-asks the phone for media
+// previously marked not_on_phone.
+//
+// On an expired CDN URL (403/404/410) it asks the phone to re-upload the
+// media ONCE (media retry receipt), then fetches the fresh path. If that also
+// fails the status becomes 'expired' (phone silent / fresh path failed) or
+// 'not_on_phone' (phone answered it no longer has the file), with the
+// underlying reasons in download_error. It never loops.
 func (c *Client) EnsureMediaDownloaded(ctx context.Context, messageID string, force bool) (*EnsureMediaDownloadResult, error) {
 	if c.mediaStore == nil {
 		return nil, errors.New("client not wired with media store")
@@ -256,16 +287,40 @@ func (c *Client) EnsureMediaDownloaded(ctx context.Context, messageID string, fo
 		return nil, fmt.Errorf("message %s lacks media_key or direct_path; cannot lazy-download", messageID)
 	}
 
+	// the phone already told us it doesn't have the file: fail fast instead of
+	// asking again on every call (force=true re-asks).
+	if !force && meta.DownloadStatus == "not_on_phone" {
+		return nil, fmt.Errorf("media for %s cannot be recovered (%s): %w", messageID, meta.DownloadError, ErrMediaNotOnPhone)
+	}
+
 	encData, err := fetchCDN(ctx, meta.DirectPath)
-	if err != nil {
-		// expiration is a permanent failure — record it so the next caller
-		// fails fast instead of hammering the CDN.
-		errStr := err.Error()
-		if strings.Contains(errStr, "404") || strings.Contains(errStr, "410") || strings.Contains(errStr, "expired") {
-			_ = c.mediaStore.UpdateDownloadStatus(messageID, "expired", nil, err)
-		} else {
-			_ = c.mediaStore.UpdateDownloadStatus(messageID, "failed", nil, err)
+	if err != nil && isExpiredCDNError(err) {
+		// signed URL is dead: ask the phone to re-upload, exactly once.
+		cdnErr := err
+		newPath, retryErr := c.requestMediaRetry(ctx, messageID, meta)
+		if retryErr != nil {
+			status := "expired"
+			if errors.Is(retryErr, ErrMediaNotOnPhone) {
+				status = "not_on_phone"
+			}
+			combined := fmt.Errorf("%w; media retry: %w", cdnErr, retryErr)
+			_ = c.mediaStore.UpdateDownloadStatus(messageID, status, nil, combined)
+			return nil, fmt.Errorf("CDN fetch for %s: %w", messageID, combined)
 		}
+		meta.DirectPath = newPath
+		encData, err = fetchCDN(ctx, newPath)
+		if err != nil {
+			err = fmt.Errorf("after media retry: %w", err)
+		}
+	}
+	if err != nil {
+		// record it so callers see why; expired stays retryable (the phone may
+		// be online next time), transient errors are 'failed'.
+		status := "failed"
+		if isExpiredCDNError(err) {
+			status = "expired"
+		}
+		_ = c.mediaStore.UpdateDownloadStatus(messageID, status, nil, err)
 		return nil, fmt.Errorf("CDN fetch for %s: %w", messageID, err)
 	}
 
