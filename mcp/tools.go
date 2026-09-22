@@ -276,7 +276,7 @@ func (m *MCPServer) registerTools() {
 		mcp.NewTool("download_media",
 			mcp.WithReadOnlyHintAnnotation(true),
 			mcp.WithDestructiveHintAnnotation(false),
-			mcp.WithDescription("Force-download a media attachment by message_id. Use when auto-download was skipped, failed, or the file was deleted by flush_media_cache. Re-fetches from the WhatsApp CDN using media_key+direct_path stored in the local DB and decrypts to data/media/. CDN URLs expire after some weeks (returns 'expired' status when that happens)."),
+			mcp.WithDescription("Force-download a media attachment by message_id. Use when auto-download was skipped, failed, or the file was deleted by flush_media_cache. Re-fetches from the WhatsApp CDN using media_key+direct_path stored in the local DB and decrypts to data/media/. CDN URLs expire after some weeks; when that happens (CDN 403/404/410) the server automatically asks the primary phone to re-upload the file (media retry, like WhatsApp Web's 'downloading from phone'), which recovers old media as long as the phone is online and still has the file. Retries are serialized and spaced, so this can take up to ~30s per expired item. Status becomes 'not_on_phone' if the phone no longer has it, or 'expired' if the phone did not answer."),
 			mcp.WithString("message_id",
 				mcp.Required(),
 				mcp.Description("ID of the message whose media should be downloaded"),

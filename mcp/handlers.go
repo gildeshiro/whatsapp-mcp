@@ -309,6 +309,8 @@ func (m *MCPServer) handleGetChatMessages(ctx context.Context, request mcp.CallT
 				result.WriteString(" [Download failed]")
 			case "expired":
 				result.WriteString(" [Expired]")
+			case "not_on_phone":
+				result.WriteString(" [Expired, not on phone]")
 			}
 			result.WriteString("\n")
 		}
@@ -400,6 +402,8 @@ func (m *MCPServer) handleSearchMessages(ctx context.Context, request mcp.CallTo
 				result.WriteString(" [Download failed]")
 			case "expired":
 				result.WriteString(" [Expired]")
+			case "not_on_phone":
+				result.WriteString(" [Expired, not on phone]")
 			}
 			result.WriteString("\n")
 		}
@@ -562,6 +566,8 @@ func (m *MCPServer) handleLoadMoreMessages(ctx context.Context, request mcp.Call
 					result.WriteString(" [Download failed]")
 				case "expired":
 					result.WriteString(" [Expired]")
+				case "not_on_phone":
+					result.WriteString(" [Expired, not on phone]")
 				}
 				result.WriteString("\n")
 			}
