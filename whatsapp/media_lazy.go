@@ -287,13 +287,19 @@ func (c *Client) EnsureMediaDownloaded(ctx context.Context, messageID string, fo
 		return nil, fmt.Errorf("message %s lacks media_key or direct_path; cannot lazy-download", messageID)
 	}
 
-	// the phone already told us it doesn't have the file: fail fast instead of
-	// asking again on every call (force=true re-asks).
-	if !force && meta.DownloadStatus == "not_on_phone" {
-		return nil, fmt.Errorf("media for %s cannot be recovered (%s): %w", messageID, meta.DownloadError, ErrMediaNotOnPhone)
+	// a previous retry already ended in a terminal answer: fail fast instead
+	// of bothering the phone on every call (force=true re-asks).
+	if !force {
+		switch meta.DownloadStatus {
+		case "not_on_phone":
+			return nil, fmt.Errorf("media for %s cannot be recovered (%s): %w", messageID, meta.DownloadError, ErrMediaNotOnPhone)
+		case "retry_undecryptable":
+			return nil, fmt.Errorf("media for %s cannot be recovered (%s): %w", messageID, meta.DownloadError, ErrMediaRetryUndecryptable)
+		}
 	}
 
 	encData, err := fetchCDN(ctx, meta.DirectPath)
+	retriedPath := "" // set when the blob came from a phone re-upload
 	if err != nil && isExpiredCDNError(err) {
 		// signed URL is dead: ask the phone to re-upload, exactly once.
 		cdnErr := err
@@ -307,7 +313,7 @@ func (c *Client) EnsureMediaDownloaded(ctx context.Context, messageID string, fo
 			_ = c.mediaStore.UpdateDownloadStatus(messageID, status, nil, combined)
 			return nil, fmt.Errorf("CDN fetch for %s: %w", messageID, combined)
 		}
-		meta.DirectPath = newPath
+		retriedPath = newPath
 		encData, err = fetchCDN(ctx, newPath)
 		if err != nil {
 			err = fmt.Errorf("after media retry: %w", err)
@@ -326,8 +332,21 @@ func (c *Client) EnsureMediaDownloaded(ctx context.Context, messageID string, fo
 
 	plaintext, err := decryptMedia(meta.MediaKey, hkdfInfoForMime(meta.MimeType), encData)
 	if err != nil {
+		if retriedPath != "" {
+			// the phone re-uploaded under a key we don't have; the stored path
+			// is left alone and the item is marked so we stop asking.
+			combined := fmt.Errorf("%w: %v", ErrMediaRetryUndecryptable, err)
+			_ = c.mediaStore.UpdateDownloadStatus(messageID, "retry_undecryptable", nil, combined)
+			return nil, fmt.Errorf("decrypt %s: %w", messageID, combined)
+		}
 		_ = c.mediaStore.UpdateDownloadStatus(messageID, "failed", nil, err)
 		return nil, fmt.Errorf("decrypt %s: %w", messageID, err)
+	}
+	if retriedPath != "" {
+		// verified: the fresh path yields the right file, keep it.
+		if perr := c.mediaStore.UpdateDirectPath(messageID, retriedPath); perr != nil {
+			c.log.Warnf("Media retry: could not persist verified direct_path for %s: %v", messageID, perr)
+		}
 	}
 
 	// optional integrity check: if metadata carries file_sha256, verify

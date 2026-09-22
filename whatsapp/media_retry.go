@@ -23,8 +23,11 @@ import (
 // The fix WhatsApp itself uses is the media retry receipt: this companion
 // device asks the primary phone to re-upload the blob; the phone answers
 // asynchronously with an encrypted MediaRetryNotification carrying a fresh
-// direct_path. The media_key does not change, so the stored key still
-// decrypts the re-uploaded file.
+// direct_path. The protocol (and whatsmeow/Baileys) assume the media_key is
+// unchanged, but that is NOT always true: observed live on 2026-09-22, the
+// phone re-uploaded 3/3 expired items (2 to 12 months old, 3 chats) under a
+// key the companion never receives, so the fresh blob fails the MAC. The
+// fresh path is therefore only persisted after a successful decrypt.
 
 var (
 	// ErrMediaNotOnPhone means the phone answered but no longer holds the file
@@ -39,6 +42,10 @@ var (
 	ErrMediaRetryInFlight = errors.New("a media retry for this message is already in flight")
 	// ErrMediaRetryDisabled means MEDIA_RETRY_ENABLED=false (or no client wired).
 	ErrMediaRetryDisabled = errors.New("media retry is disabled")
+	// ErrMediaRetryUndecryptable means the phone re-uploaded the file but the
+	// fresh blob does not decrypt with the stored media_key (observed live: the
+	// phone re-encrypts old media under a key the companion never receives).
+	ErrMediaRetryUndecryptable = errors.New("phone re-uploaded the media but it does not decrypt with the stored media_key")
 )
 
 // MediaRetryConfig controls the phone re-upload fallback.
@@ -220,7 +227,8 @@ func (t *mediaRetryThrottle) acquire(ctx context.Context) (func(), error) {
 // ---------- request side ----------
 
 // requestMediaRetry asks the phone to re-upload the media of messageID and
-// returns the fresh direct_path (already persisted by handleMediaRetry).
+// returns the fresh direct_path. The path is NOT persisted here: the caller
+// stores it only after the blob behind it decrypts.
 func (c *Client) requestMediaRetry(ctx context.Context, messageID string, meta *storage.MediaMetadata) (string, error) {
 	if c.retry == nil || !c.retry.cfg.Enabled || c.retry.send == nil {
 		return "", ErrMediaRetryDisabled
@@ -332,10 +340,12 @@ func (c *Client) groupRetryParticipant(ctx context.Context, group, sender types.
 // ---------- response side ----------
 
 // handleMediaRetry processes the phone's answer to a media retry receipt:
-// decrypts it with the stored media_key, persists the fresh direct_path on
-// SUCCESS, and wakes up the waiting requester (if any). Unsolicited answers
-// (e.g. arriving after a timeout) still persist the new path so the next
-// download attempt succeeds directly. Never logs keys, paths or content.
+// decrypts it with the stored media_key and wakes up the waiting requester.
+// It deliberately does not persist the new direct_path: the re-uploaded blob
+// may not decrypt (see top of file), and overwriting the stored path with an
+// unverified one would only destroy information. Unsolicited answers (no
+// waiter, e.g. after a timeout) are logged and dropped. Never logs keys,
+// paths or content.
 func (c *Client) handleMediaRetry(evt *events.MediaRetry) {
 	messageID := string(evt.MessageID)
 	res := c.resolveMediaRetry(messageID, evt)
@@ -348,7 +358,7 @@ func (c *Client) handleMediaRetry(evt *events.MediaRetry) {
 	case res.err != nil:
 		c.log.Warnf("Media retry answer for %s: %v (waiter=%v)", messageID, res.err, signaled)
 	default:
-		c.log.Infof("Media retry answer for %s: new direct_path stored (waiter=%v)", messageID, signaled)
+		c.log.Infof("Media retry answer for %s: fresh direct_path received (waiter=%v)", messageID, signaled)
 	}
 }
 
@@ -377,9 +387,6 @@ func (c *Client) resolveMediaRetry(messageID string, evt *events.MediaRetry) med
 		newPath := notif.GetDirectPath()
 		if newPath == "" {
 			return mediaRetryResult{err: fmt.Errorf("%w: SUCCESS without a direct_path", ErrMediaRetryRejected)}
-		}
-		if err := c.mediaStore.UpdateDirectPath(messageID, newPath); err != nil {
-			return mediaRetryResult{err: fmt.Errorf("persist new direct_path: %w", err)}
 		}
 		return mediaRetryResult{directPath: newPath}
 	case waMmsRetry.MediaRetryNotification_NOT_FOUND:

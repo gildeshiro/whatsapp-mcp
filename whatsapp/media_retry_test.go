@@ -236,7 +236,7 @@ func TestFetchCDNErrorTextConsistent(t *testing.T) {
 
 // ---------- MediaRetry event handler ----------
 
-func TestHandleMediaRetrySuccessPersistsAndSignals(t *testing.T) {
+func TestHandleMediaRetrySuccessSignalsWithoutPersisting(t *testing.T) {
 	c, db := newRetryTestClient(t, nil)
 	key := seedRetryMedia(t, db, "MSG1", "5521900000001@s.whatsapp.net", false, "/v/old")
 
@@ -252,9 +252,11 @@ func TestHandleMediaRetrySuccessPersistsAndSignals(t *testing.T) {
 	if err != nil || res.err != nil || res.directPath != "/v/fresh" {
 		t.Fatalf("waiter got (%+v, %v), want /v/fresh", res, err)
 	}
+	// the handler must NOT persist: a re-uploaded blob can be undecryptable
+	// (observed live), so the path is only stored after a successful decrypt.
 	meta, _ := c.mediaStore.GetMediaMetadata("MSG1")
-	if meta.DirectPath != "/v/fresh" {
-		t.Errorf("direct_path = %q, want /v/fresh", meta.DirectPath)
+	if meta.DirectPath != "/v/old" {
+		t.Errorf("direct_path = %q, want /v/old (unchanged)", meta.DirectPath)
 	}
 	if !bytes.Equal(meta.MediaKey, key) {
 		t.Error("media_key changed")
@@ -309,14 +311,14 @@ func TestHandleMediaRetryGeneralErrorIsRejected(t *testing.T) {
 	}
 }
 
-func TestHandleMediaRetryUnsolicitedStillPersists(t *testing.T) {
+func TestHandleMediaRetryUnsolicitedDoesNotPersist(t *testing.T) {
 	c, db := newRetryTestClient(t, nil)
 	key := seedRetryMedia(t, db, "MSG1", "5521900000001@s.whatsapp.net", false, "/v/old")
 
 	c.eventHandler(fakeRetryEvent(t, key, "MSG1", waMmsRetry.MediaRetryNotification_SUCCESS, "/v/fresh"))
 
-	if meta, _ := c.mediaStore.GetMediaMetadata("MSG1"); meta.DirectPath != "/v/fresh" {
-		t.Errorf("direct_path = %q, want /v/fresh", meta.DirectPath)
+	if meta, _ := c.mediaStore.GetMediaMetadata("MSG1"); meta.DirectPath != "/v/old" {
+		t.Errorf("direct_path = %q, want /v/old (unverified path must not be stored)", meta.DirectPath)
 	}
 }
 
@@ -506,6 +508,49 @@ func TestEnsureMediaDownloadedNeverLoops(t *testing.T) {
 	}
 	if meta, _ := c.mediaStore.GetMediaMetadata("MSG1"); meta.DownloadStatus != "expired" {
 		t.Errorf("status = %q, want expired", meta.DownloadStatus)
+	}
+}
+
+// Observed live 2026-09-22 (3/3 samples): the phone answers SUCCESS, the fresh
+// path downloads, but the blob is encrypted under a different key. Must not
+// persist the useless path, must record a distinct status, must fail fast.
+func TestEnsureMediaDownloadedRekeyedBlob(t *testing.T) {
+	otherKey := bytes.Repeat([]byte{0x42}, 32)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v/fresh" {
+			w.Write(encryptTestMedia(t, otherKey, hkdfInfoForMime("audio/ogg"), []byte("OggS re-keyed payload")))
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+	setCDNBase(t, srv.URL)
+
+	var sends int32
+	var c *Client
+	c, db := newRetryTestClient(t, func(ctx context.Context, info *types.MessageInfo, mediaKey []byte) error {
+		atomic.AddInt32(&sends, 1)
+		c.eventHandler(fakeRetryEvent(t, mediaKey, string(info.ID), waMmsRetry.MediaRetryNotification_SUCCESS, "/v/fresh"))
+		return nil
+	})
+	seedRetryMedia(t, db, "MSG1", "5521900000001@s.whatsapp.net", false, "/v/old")
+
+	_, err := c.EnsureMediaDownloaded(context.Background(), "MSG1", false)
+	if !errors.Is(err, ErrMediaRetryUndecryptable) {
+		t.Fatalf("err = %v, want ErrMediaRetryUndecryptable", err)
+	}
+	meta, _ := c.mediaStore.GetMediaMetadata("MSG1")
+	if meta.DownloadStatus != "retry_undecryptable" {
+		t.Errorf("status = %q, want retry_undecryptable", meta.DownloadStatus)
+	}
+	if meta.DirectPath != "/v/old" {
+		t.Errorf("direct_path = %q, want /v/old (undecryptable path must not be stored)", meta.DirectPath)
+	}
+	if _, err := c.EnsureMediaDownloaded(context.Background(), "MSG1", false); !errors.Is(err, ErrMediaRetryUndecryptable) {
+		t.Fatalf("second call err = %v, want fail-fast ErrMediaRetryUndecryptable", err)
+	}
+	if sends != 1 {
+		t.Errorf("retry receipts sent = %d, want 1 (must fail fast)", sends)
 	}
 }
 

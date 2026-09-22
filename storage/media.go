@@ -20,7 +20,7 @@ type MediaMetadata struct {
 	DirectPath        string
 	FileSHA256        []byte
 	FileEncSHA256     []byte
-	DownloadStatus    string // pending, skipped, downloaded, failed, expired, not_on_phone
+	DownloadStatus    string // pending, skipped, downloaded, failed, expired, not_on_phone, retry_undecryptable
 	DownloadTimestamp *time.Time
 	DownloadError     string
 	CreatedAt         time.Time

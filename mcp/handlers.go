@@ -311,6 +311,8 @@ func (m *MCPServer) handleGetChatMessages(ctx context.Context, request mcp.CallT
 				result.WriteString(" [Expired]")
 			case "not_on_phone":
 				result.WriteString(" [Expired, not on phone]")
+			case "retry_undecryptable":
+				result.WriteString(" [Expired, phone copy undecryptable]")
 			}
 			result.WriteString("\n")
 		}
@@ -404,6 +406,8 @@ func (m *MCPServer) handleSearchMessages(ctx context.Context, request mcp.CallTo
 				result.WriteString(" [Expired]")
 			case "not_on_phone":
 				result.WriteString(" [Expired, not on phone]")
+			case "retry_undecryptable":
+				result.WriteString(" [Expired, phone copy undecryptable]")
 			}
 			result.WriteString("\n")
 		}
@@ -568,6 +572,8 @@ func (m *MCPServer) handleLoadMoreMessages(ctx context.Context, request mcp.Call
 					result.WriteString(" [Expired]")
 				case "not_on_phone":
 					result.WriteString(" [Expired, not on phone]")
+				case "retry_undecryptable":
+					result.WriteString(" [Expired, phone copy undecryptable]")
 				}
 				result.WriteString("\n")
 			}
