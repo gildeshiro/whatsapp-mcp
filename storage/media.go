@@ -20,7 +20,7 @@ type MediaMetadata struct {
 	DirectPath        string
 	FileSHA256        []byte
 	FileEncSHA256     []byte
-	DownloadStatus    string // pending, downloaded, failed, expired
+	DownloadStatus    string // pending, skipped, downloaded, failed, expired, not_on_phone
 	DownloadTimestamp *time.Time
 	DownloadError     string
 	CreatedAt         time.Time
@@ -172,6 +172,29 @@ func (s *MediaStore) UpdateDownloadStatus(messageID, status string, filePath *st
 
 	_, err := s.db.Exec(query, status, filePath, now, errMsg, messageID)
 	return err
+}
+
+// UpdateDirectPath replaces the CDN direct_path for a message's media. Used
+// after a media-retry receipt: the phone re-uploads the same encrypted blob
+// and hands back a freshly-signed path. media_key and every other column are
+// deliberately left untouched (the key does not change on re-upload).
+// Returns sql.ErrNoRows (wrapped) if no media row exists for messageID.
+func (s *MediaStore) UpdateDirectPath(messageID, directPath string) error {
+	if directPath == "" {
+		return fmt.Errorf("update direct_path for %s: empty path", messageID)
+	}
+	res, err := s.db.Exec(`UPDATE media_metadata SET direct_path = ? WHERE message_id = ?`, directPath, messageID)
+	if err != nil {
+		return fmt.Errorf("update direct_path for %s: %w", messageID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("update direct_path for %s: rows affected: %w", messageID, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("update direct_path for %s: %w", messageID, sql.ErrNoRows)
+	}
+	return nil
 }
 
 // ListMediaByType returns media filtered by MIME type prefix.
