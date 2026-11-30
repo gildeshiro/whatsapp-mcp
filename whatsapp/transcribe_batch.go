@@ -43,6 +43,12 @@ func (c *Client) CollectAudioMessageIDs(chatJID string, limit int) ([]string, er
 // Results are PARTIAL: a failing item records its error and does not abort the rest.
 // Output order matches the input messageIDs order.
 func (c *Client) TranscribeBatch(ctx context.Context, messageIDs []string) []BatchTranscriptItem {
+	if c.gpu != nil {
+		// One worker, and one model load, serves the whole batch; it exits and
+		// returns its VRAM when the batch ends.
+		release := c.gpu.Hold()
+		defer release()
+	}
 	conc := c.transcribeConfig.BatchConcurrency
 	if conc < 1 {
 		conc = 1

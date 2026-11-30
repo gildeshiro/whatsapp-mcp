@@ -117,7 +117,7 @@ func (g *gpuWhisper) stop(p *sttProc) {
 		return
 	}
 	p.close()
-	g.log.Infof("STT worker stopped (pid %d); its GPU memory is released", p.pid())
+	g.log.Infof("STT worker stopped (pid %d, %s); model unloaded, its memory is released", p.pid(), p.ready.Device)
 }
 
 // Transcribe transcribes one audio file, returning the text and the device
@@ -133,6 +133,10 @@ func (g *gpuWhisper) Transcribe(ctx context.Context, audioPath string) (text, de
 	}
 	defer func() { <-g.slot }()
 
+	// The worker resolves relative paths against its own cwd; do not rely on it.
+	if abs, absErr := filepath.Abs(audioPath); absErr == nil {
+		audioPath = abs
+	}
 	p, err := g.ensureProc(ctx)
 	if err != nil {
 		return "", "", err

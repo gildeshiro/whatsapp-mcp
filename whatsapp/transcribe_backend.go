@@ -104,3 +104,17 @@ func TranscribeWithBackend(ctx context.Context, cfg TranscribeConfig, audioPath 
 	text, err = Transcribe(ctx, cfg.Whisper, audioPath)
 	return text, "local", err
 }
+
+// transcribeFile routes one on-disk audio file to the configured backend and
+// returns a label of what ran it ("gpu(cuda)", "gpu(cpu)", "openrouter", ...).
+func (c *Client) transcribeFile(ctx context.Context, path string) (text, backend string, err error) {
+	if c.gpu != nil {
+		text, device, err := c.gpu.Transcribe(ctx, path)
+		backend = "gpu"
+		if device != "" {
+			backend = "gpu(" + device + ")"
+		}
+		return text, backend, err
+	}
+	return TranscribeWithBackend(ctx, c.transcribeConfig, path)
+}

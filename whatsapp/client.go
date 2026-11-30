@@ -34,6 +34,7 @@ type Client struct {
 	mediaConfig      MediaConfig
 	whisperConfig    WhisperConfig
 	transcribeConfig TranscribeConfig
+	gpu              *gpuWhisper      // on-demand whisper worker when TRANSCRIBE_BACKEND=gpu
 	retry            *mediaRetryState // phone re-upload fallback for expired CDN media
 	log              waLog.Logger
 	logFile          *os.File
@@ -164,6 +165,13 @@ func NewClient(store *storage.MessageStore, mediaStore *storage.MediaStore, tran
 		client.transcribeConfig.Model,
 		client.transcribeConfig.BatchConcurrency)
 
+	if client.transcribeConfig.Backend == "gpu" {
+		g := client.transcribeConfig.GPU
+		client.gpu = newGPUWhisper(g, logger)
+		logger.Infof("GPU whisper: python=%q model=%s device=%s min_free_mb=%d idle=%ds (model loads on demand, freed after each call/batch)",
+			g.Python, g.Model, g.Device, g.MinFreeMB, g.IdleSeconds)
+	}
+
 	return client, nil
 }
 
@@ -182,6 +190,9 @@ func (c *Client) Disconnect() {
 	// cancel context to stop all running goroutines
 	if c.cancel != nil {
 		c.cancel()
+	}
+	if c.gpu != nil {
+		c.gpu.Shutdown()
 	}
 	c.wa.Disconnect()
 	if c.logFile != nil {
@@ -396,7 +407,7 @@ func getEnabledTypes(types map[string]bool) []string {
 }
 
 // TranscribeMessage transcribes the audio attached to messageID using the
-// configured whisper.cpp pipeline. It looks up the message via the
+// configured backend (TRANSCRIBE_BACKEND). It looks up the message via the
 // MessageStore the Client was constructed with and reads the already-
 // downloaded media from disk. Returns an error if the message doesn't
 // exist, isn't audio, or hasn't been downloaded yet.
@@ -444,7 +455,7 @@ func (c *Client) TranscribeMessage(ctx context.Context, messageID string) (strin
 	}
 
 	abs := paths.GetMediaPath(meta.FilePath)
-	transcript, backend, err := TranscribeWithBackend(ctx, c.transcribeConfig, abs)
+	transcript, backend, err := c.transcribeFile(ctx, abs)
 	if err != nil {
 		return "", err
 	}
