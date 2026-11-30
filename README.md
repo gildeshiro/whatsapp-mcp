@@ -66,7 +66,7 @@ This server implements the full MCP specification with:
 | `delete_message` | Revoke for everyone | Self or admin-revoke in groups |
 | `load_more_messages` | Fetch older history | On-demand from servers |
 | `get_my_info` | Get your profile info | JID, name, status, picture |
-| `transcribe_audio_message` | Transcribe a voice note to text | Uses whisper.cpp, default language Brazilian Portuguese |
+| `transcribe_audio_message` | Transcribe a voice note to text | Local GPU Whisper, OpenRouter or whisper.cpp; default language Brazilian Portuguese |
 
 #### Prompts
 
@@ -383,6 +383,25 @@ See `.env.example` for a complete list of available configuration options.
 | `WHISPER_THREADS` | `4` | CPU threads for whisper. Set to your physical core count. |
 
 If `WHISPER_BIN` or `WHISPER_MODEL` is missing, `transcribe_audio_message` returns a clear error pointing at this section. Other tools are unaffected.
+
+`TRANSCRIBE_BACKEND` picks the engine: `gpu` (below), `openrouter`, `local` (whisper.cpp), or `auto` (OpenRouter when a key is set, else whisper.cpp).
+
+##### Local GPU Whisper (`TRANSCRIBE_BACKEND=gpu`)
+
+Runs `openai/whisper-large-v3-turbo` with Hugging Face `transformers` in a Python worker that the server starts only when there is audio to transcribe. A batch loads the model once; when the call or batch ends the worker exits, which returns all of its GPU memory, including the CUDA context. When free VRAM is below `WHISPER_GPU_MIN_FREE_MB`, or the GPU runs out of memory mid-batch, it continues on the CPU. Audio never leaves the host, and this mode never falls back to OpenRouter.
+
+Measured on an RTX 5060 Ti with ~46 s voice notes: about 8 s to start the worker (imports + model load from a warm disk cache), then about 2 s per note on the GPU (~20x real time, 1.8 GB VRAM peak); on a Ryzen 9 9900X CPU about 1.5x real time.
+
+| Variable | Default | Description |
+|---|---|---|
+| `WHISPER_GPU_PYTHON` | _(unset)_ | Python interpreter with torch (CUDA build) and transformers. Required. |
+| `WHISPER_GPU_MODEL` | `openai/whisper-large-v3-turbo` | Hugging Face model id. It must already be in the HF cache (the worker runs offline). |
+| `WHISPER_GPU_DEVICE` | `auto` | `auto` (cuda when enough VRAM is free, else cpu), `cuda`, or `cpu`. |
+| `WHISPER_GPU_MIN_FREE_MB` | `3000` | Free VRAM needed for `auto` to choose the GPU. |
+| `WHISPER_GPU_IDLE_SECONDS` | `0` | Keep the worker this long after the last call; `0` frees GPU memory at once. |
+| `WHISPER_GPU_CPU_THREADS` | `0` | torch threads on CPU (`0` = torch default). |
+
+Live check: `WAMCP_LIVE_GPU=1 WHISPER_GPU_PYTHON=... go test ./whatsapp/ -run TestLiveGPUWhisperReleasesVRAM -v`.
 
 ## 🔔 Webhook Events
 

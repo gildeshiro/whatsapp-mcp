@@ -1703,3 +1703,20 @@ Not done without an explicit yes.
    `STT worker started` and `STT worker stopped`.
 
 Rollback: restore both `.bak-20261129` files and restart.
+
+---
+
+## Deviations during execution (2026-11-29)
+
+- `gpuWhisper.Transcribe` turns the path into an absolute one (`filepath.Abs`)
+  before sending it. `MEDIA_DOWNLOAD_DIR` defaults to the relative
+  `./data/media`, and the worker should not depend on sharing the server's cwd.
+- README timings use the worker's own measurements rather than the earlier
+  pipeline-only benchmark. Starting the worker takes about 8 s (torch and
+  transformers imports plus the model load, warm disk cache; 23 s on a cold
+  cache). After that a note takes about 2 s on the GPU (around 20× real time
+  after the first, CUDA-warming item).
+- `-race` could not run: the host has no gcc, so cgo is unavailable. Instead,
+  the race-sensitive reads in the tests go through channels (`sttProc.exited`
+  and the `onStart` hook), and the manager tests passed 5 consecutive runs
+  (`-count=5`, 75/75).

@@ -241,7 +241,7 @@ func (m *MCPServer) registerTools() {
 		mcp.NewTool("transcribe_audio_message",
 			mcp.WithReadOnlyHintAnnotation(true),
 			mcp.WithDestructiveHintAnnotation(false),
-			mcp.WithDescription("Transcribe a WhatsApp audio message (voice note or audio file) to text. Uses OpenRouter STT (whisper-large-v3) when configured, falling back to a local whisper.cpp model. If the audio isn't on disk yet, the server fetches it from the CDN on demand. Default language is Brazilian Portuguese (WHISPER_LANGUAGE)."),
+			mcp.WithDescription("Transcribe a WhatsApp audio message (voice note or audio file) to text. The backend is set by TRANSCRIBE_BACKEND: 'gpu' runs Whisper large-v3-turbo locally on this machine's GPU, loading the model only for the call and freeing GPU memory afterwards (falls back to CPU when the GPU is busy; audio never leaves the host); 'openrouter' uses OpenRouter STT; 'local' uses whisper.cpp. If the audio isn't on disk yet, the server fetches it from the CDN (or the phone) on demand. Default language is Brazilian Portuguese (WHISPER_LANGUAGE)."),
 			mcp.WithString("message_id",
 				mcp.Required(),
 				mcp.Description("ID of the audio message to transcribe (from get_chat_messages or search_messages)"),
@@ -250,13 +250,13 @@ func (m *MCPServer) registerTools() {
 		m.handleTranscribeAudioMessage,
 	)
 
-	// 13b. transcribe MANY audio messages concurrently (batch) — fixes the burst
-	// bottleneck by fanning out to OpenRouter with a bounded worker pool.
+	// 13b. transcribe MANY audio messages in one call (batch): bounded concurrent
+	// downloads; with the gpu backend one model load serves the whole batch.
 	m.server.AddTool(
 		mcp.NewTool("transcribe_audios_batch",
 			mcp.WithReadOnlyHintAnnotation(true),
 			mcp.WithDestructiveHintAnnotation(false),
-			mcp.WithDescription("Transcribe MANY WhatsApp audio messages at once, concurrently. Provide either 'message_ids' (an explicit array) OR 'chat_jid' to auto-collect that chat's recent voice notes/audios (up to 'limit'). Returns per-message transcripts plus a failures section; partial results are returned if some fail. Uses the transcript cache (already-transcribed messages are free). Capped at 200 per call."),
+			mcp.WithDescription("Transcribe MANY WhatsApp audio messages at once, concurrently. Provide either 'message_ids' (an explicit array) OR 'chat_jid' to auto-collect that chat's recent voice notes/audios (up to 'limit'). Returns per-message transcripts plus a failures section; partial results are returned if some fail. Uses the transcript cache (already-transcribed messages are free). Capped at 200 per call. With the 'gpu' backend the model loads once for the whole batch and GPU memory is freed when the batch ends, so prefer one batch call over many single calls."),
 			mcp.WithArray("message_ids",
 				mcp.Description("Explicit list of audio message IDs to transcribe. Takes precedence over chat_jid."),
 				mcp.Items(map[string]any{"type": "string"}),
