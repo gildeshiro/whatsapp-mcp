@@ -3,6 +3,7 @@ package whatsapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -15,17 +16,21 @@ import (
 //   - "auto" (default): use OpenRouter when a key is present, else local whisper.cpp.
 //   - "openrouter": force OpenRouter (errors if no key).
 //   - "local": force local whisper.cpp (ignores any OpenRouter key).
+//   - "gpu": on-demand transformers Whisper worker (transcribe_gpu.go), served
+//     by Client. Never falls back to OpenRouter or whisper.cpp: audio stays on
+//     the host, and the worker itself falls back from cuda to cpu.
 //
 // OpenRouter is preferred because it offloads the CPU-bound whisper.cpp work to a
 // remote STT endpoint that parallelizes naturally — fixing the burst bottleneck
 // where many concurrent transcribe calls thrash a single CPU and time out.
 type TranscribeConfig struct {
-	Backend          string        // auto | openrouter | local
-	OpenRouterKey    string        // OPENROUTER_API_KEY (secret; never logged/committed)
-	Model            string        // OPENROUTER_STT_MODEL (default openai/whisper-large-v3)
-	Language         string        // ISO-639-1, default "pt"
-	BatchConcurrency int           // max concurrent OpenRouter calls in a batch
-	Whisper          WhisperConfig // local fallback config
+	Backend          string           // auto | openrouter | local | gpu
+	OpenRouterKey    string           // OPENROUTER_API_KEY (secret; never logged/committed)
+	Model            string           // OPENROUTER_STT_MODEL (default openai/whisper-large-v3)
+	Language         string           // ISO-639-1, default "pt"
+	BatchConcurrency int              // max concurrent OpenRouter calls in a batch
+	Whisper          WhisperConfig    // local fallback config
+	GPU              GPUWhisperConfig // TRANSCRIBE_BACKEND=gpu worker config
 }
 
 // LoadTranscribeConfig reads transcription settings from the environment.
@@ -40,13 +45,14 @@ func LoadTranscribeConfig() TranscribeConfig {
 		Language:         config.GetEnv("WHISPER_LANGUAGE", "pt"),
 		BatchConcurrency: clampInt(config.GetEnvInt("TRANSCRIBE_BATCH_CONCURRENCY", 8), 1, 32),
 		Whisper:          LoadWhisperConfig(),
+		GPU:              LoadGPUWhisperConfig(),
 	}
 }
 
 // UseOpenRouter reports whether the OpenRouter backend should be attempted.
 func (c TranscribeConfig) UseOpenRouter() bool {
 	switch c.Backend {
-	case "local":
+	case "local", "gpu":
 		return false
 	case "openrouter":
 		return true
@@ -58,7 +64,7 @@ func (c TranscribeConfig) UseOpenRouter() bool {
 // LocalAllowed reports whether the local whisper.cpp fallback may be used.
 // In "openrouter" mode we never fall back to local (explicit user intent).
 func (c TranscribeConfig) LocalAllowed() bool {
-	return c.Backend != "openrouter"
+	return c.Backend != "openrouter" && c.Backend != "gpu"
 }
 
 func clampInt(v, lo, hi int) int {
@@ -77,6 +83,9 @@ func clampInt(v, lo, hi int) int {
 // to local whisper.cpp on any OpenRouter failure. In "local" mode it goes
 // straight to whisper.cpp.
 func TranscribeWithBackend(ctx context.Context, cfg TranscribeConfig, audioPath string) (text string, backend string, err error) {
+	if cfg.Backend == "gpu" {
+		return "", "gpu", errors.New("TRANSCRIBE_BACKEND=gpu is served by the Client's worker (Client.TranscribeMessage), not TranscribeWithBackend")
+	}
 	if cfg.UseOpenRouter() {
 		text, err = transcribeOpenRouter(ctx, cfg, audioPath)
 		if err == nil {
