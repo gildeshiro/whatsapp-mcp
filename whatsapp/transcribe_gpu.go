@@ -150,6 +150,7 @@ func (g *gpuWhisper) Transcribe(ctx context.Context, audioPath string) (text, de
 	if resp.Error != "" {
 		return "", resp.Device, fmt.Errorf("gpu whisper: %s", resp.Error)
 	}
+	g.log.Infof("STT transcribed %s: device=%s infer_s=%.2f", filepath.Base(audioPath), resp.Device, resp.InferS)
 	return strings.TrimSpace(resp.Text), resp.Device, nil
 }
 
@@ -180,6 +181,10 @@ func (g *gpuWhisper) ensureProc(ctx context.Context) (*sttProc, error) {
 	}
 	g.log.Infof("STT worker started (pid %d): device=%s free_vram_mb=%s load=%.1fs model=%s",
 		p.pid(), p.ready.Device, free, p.ready.LoadS, g.cfg.Model)
+	if p.ready.Device == "cpu" && (g.cfg.Device == "" || strings.EqualFold(g.cfg.Device, "auto")) {
+		g.log.Warnf("STT worker running on CPU although device=auto: free_vram_mb=%s < min_free_mb=%d (or CUDA unavailable); transcription will be slow",
+			free, g.cfg.MinFreeMB)
+	}
 	if g.onStart != nil {
 		g.onStart(p)
 	}
