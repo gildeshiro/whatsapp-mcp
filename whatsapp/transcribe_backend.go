@@ -13,7 +13,12 @@ import (
 // TranscribeConfig selects and configures the transcription backend.
 //
 // Backend selection (TRANSCRIBE_BACKEND):
-//   - "auto" (default): use OpenRouter when a key is present, else local whisper.cpp.
+//   - "auto" (default): fallback chain, each tier tried only if the previous
+//     one failed or is not configured: OpenRouter (OPENROUTER_API_KEY set) ->
+//     local GPU worker (WHISPER_GPU_PYTHON set; the worker itself picks cuda,
+//     else cpu) -> whisper.cpp (WHISPER_BIN/WHISPER_MODEL set). The final error
+//     names every tier that was tried. Without WHISPER_GPU_PYTHON this is the
+//     classic OpenRouter -> whisper.cpp behaviour.
 //   - "openrouter": force OpenRouter (errors if no key).
 //   - "local": force local whisper.cpp (ignores any OpenRouter key).
 //   - "gpu": on-demand transformers Whisper worker (transcribe_gpu.go), served
@@ -108,6 +113,9 @@ func TranscribeWithBackend(ctx context.Context, cfg TranscribeConfig, audioPath 
 // transcribeFile routes one on-disk audio file to the configured backend and
 // returns a label of what ran it ("gpu(cuda)", "gpu(cpu)", "openrouter", ...).
 func (c *Client) transcribeFile(ctx context.Context, path string) (text, backend string, err error) {
+	if c.gpu != nil && c.transcribeConfig.Backend == "auto" {
+		return transcribeAuto(ctx, c.transcribeConfig, c.gpu, path)
+	}
 	if c.gpu != nil {
 		text, device, err := c.gpu.Transcribe(ctx, path)
 		backend = "gpu"
@@ -117,4 +125,76 @@ func (c *Client) transcribeFile(ctx context.Context, path string) (text, backend
 		return text, backend, err
 	}
 	return TranscribeWithBackend(ctx, c.transcribeConfig, path)
+}
+
+// transcribeAuto runs the "auto" fallback chain with a local GPU worker:
+// OpenRouter (if keyed) -> gpu worker -> whisper.cpp (if configured). A tier
+// runs only when every earlier tier failed or is not configured. The backend
+// label says what ran, with "(fallback)" when an earlier tier was attempted.
+func transcribeAuto(ctx context.Context, cfg TranscribeConfig, gpu *gpuWhisper, audioPath string) (text, backend string, err error) {
+	var errs []string
+	suffix := func() string {
+		if len(errs) > 0 {
+			return "(fallback)"
+		}
+		return ""
+	}
+	if cfg.OpenRouterKey != "" {
+		t, e := transcribeOpenRouter(ctx, cfg, audioPath)
+		if e == nil {
+			return t, "openrouter", nil
+		}
+		errs = append(errs, fmt.Sprintf("openrouter: %v", e))
+	}
+	if ctx.Err() != nil {
+		return "", "auto", fmt.Errorf("%s: %w", strings.Join(errs, "; "), ctx.Err())
+	}
+	if gpu != nil {
+		t, device, e := gpu.Transcribe(ctx, audioPath)
+		if e == nil {
+			label := "gpu"
+			if device != "" {
+				label = "gpu(" + device + ")"
+			}
+			return t, label + suffix(), nil
+		}
+		errs = append(errs, fmt.Sprintf("gpu: %v", e))
+	}
+	if ctx.Err() != nil {
+		return "", "auto", fmt.Errorf("%s: %w", strings.Join(errs, "; "), ctx.Err())
+	}
+	_, werr := detectWhisper(cfg.Whisper)
+	if werr == nil || len(errs) == 0 {
+		t, e := Transcribe(ctx, cfg.Whisper, audioPath)
+		if e == nil {
+			return t, "local" + suffix(), nil
+		}
+		errs = append(errs, fmt.Sprintf("whisper.cpp: %v", e))
+	}
+	return "", "auto", fmt.Errorf("all transcription backends failed (%s)", strings.Join(errs, "; "))
+}
+
+// autoChainDescription renders the configured auto chain for the startup log.
+func autoChainDescription(cfg TranscribeConfig) string {
+	var tiers []string
+	if cfg.OpenRouterKey != "" {
+		tiers = append(tiers, "openrouter")
+	}
+	if cfg.GPU.Python != "" {
+		tiers = append(tiers, "gpu(cuda|cpu)")
+	}
+	if _, err := detectWhisper(cfg.Whisper); err == nil {
+		tiers = append(tiers, "whisper.cpp")
+	}
+	if len(tiers) == 0 {
+		return "(no tier configured)"
+	}
+	return strings.Join(tiers, " -> ")
+}
+
+func gpuFreeDescription(idleSeconds int) string {
+	if idleSeconds <= 0 {
+		return "after each call/batch"
+	}
+	return fmt.Sprintf("after %ds idle", idleSeconds)
 }

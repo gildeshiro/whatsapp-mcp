@@ -15,7 +15,8 @@ import (
 	"time"
 )
 
-const openRouterTranscribeURL = "https://openrouter.ai/api/v1/audio/transcriptions"
+// var (not const) so tests can point it at an httptest server.
+var openRouterTranscribeURL = "https://openrouter.ai/api/v1/audio/transcriptions"
 
 // ErrOpenRouterNotConfigured is returned when the OpenRouter backend is selected
 // but no API key is available.

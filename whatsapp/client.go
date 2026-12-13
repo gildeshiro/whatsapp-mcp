@@ -159,17 +159,18 @@ func NewClient(store *storage.MessageStore, mediaStore *storage.MediaStore, tran
 	logger.Infof("Media retry (download from phone): enabled=%v timeout=%s min_interval=%s",
 		client.retry.cfg.Enabled, client.retry.cfg.Timeout, client.retry.cfg.MinInterval)
 
+	tc := client.transcribeConfig
 	logger.Infof("Transcription backend: %s (openrouter_key=%v, model=%s, batch_concurrency=%d)",
-		client.transcribeConfig.Backend,
-		client.transcribeConfig.OpenRouterKey != "",
-		client.transcribeConfig.Model,
-		client.transcribeConfig.BatchConcurrency)
+		tc.Backend, tc.OpenRouterKey != "", tc.Model, tc.BatchConcurrency)
 
-	if client.transcribeConfig.Backend == "gpu" {
-		g := client.transcribeConfig.GPU
+	if tc.Backend == "gpu" || (tc.Backend == "auto" && tc.GPU.Python != "") {
+		g := tc.GPU
 		client.gpu = newGPUWhisper(g, logger)
-		logger.Infof("GPU whisper: python=%q model=%s device=%s min_free_mb=%d idle=%ds (model loads on demand, freed after each call/batch)",
-			g.Python, g.Model, g.Device, g.MinFreeMB, g.IdleSeconds)
+		if tc.Backend == "auto" {
+			logger.Infof("Transcription chain (auto): %s", autoChainDescription(tc))
+		}
+		logger.Infof("GPU whisper: python=%q model=%s device=%s min_free_mb=%d idle=%ds (model loads on demand, freed %s)",
+			g.Python, g.Model, g.Device, g.MinFreeMB, g.IdleSeconds, gpuFreeDescription(g.IdleSeconds))
 	}
 
 	return client, nil
