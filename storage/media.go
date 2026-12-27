@@ -37,12 +37,39 @@ func NewMediaStore(db *sql.DB) *MediaStore {
 }
 
 // SaveMediaMetadata inserts or updates media metadata in the database.
+//
+// Re-saving media that is already on disk (history sync describes it again,
+// without a file) keeps the file and its download state; any other state is
+// replaced by the incoming one.
 func (s *MediaStore) SaveMediaMetadata(meta MediaMetadata) error {
 	query := `
-	INSERT OR REPLACE INTO media_metadata
+	INSERT INTO media_metadata
 	(message_id, file_path, file_name, file_size, mime_type, width, height, duration,
 	 media_key, direct_path, file_sha256, file_enc_sha256, download_status, download_timestamp, download_error)
 	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	ON CONFLICT(message_id) DO UPDATE SET
+		file_name = excluded.file_name,
+		file_size = excluded.file_size,
+		mime_type = excluded.mime_type,
+		width = COALESCE(excluded.width, media_metadata.width),
+		height = COALESCE(excluded.height, media_metadata.height),
+		duration = COALESCE(excluded.duration, media_metadata.duration),
+		media_key = CASE WHEN length(excluded.media_key) > 0 THEN excluded.media_key ELSE media_metadata.media_key END,
+		direct_path = CASE WHEN length(excluded.direct_path) > 0 THEN excluded.direct_path ELSE media_metadata.direct_path END,
+		file_sha256 = CASE WHEN length(excluded.file_sha256) > 0 THEN excluded.file_sha256 ELSE media_metadata.file_sha256 END,
+		file_enc_sha256 = CASE WHEN length(excluded.file_enc_sha256) > 0 THEN excluded.file_enc_sha256 ELSE media_metadata.file_enc_sha256 END,
+		file_path = CASE WHEN media_metadata.download_status = 'downloaded' AND COALESCE(media_metadata.file_path, '') <> ''
+			AND excluded.download_status <> 'downloaded'
+			THEN media_metadata.file_path ELSE excluded.file_path END,
+		download_timestamp = CASE WHEN media_metadata.download_status = 'downloaded' AND COALESCE(media_metadata.file_path, '') <> ''
+			AND excluded.download_status <> 'downloaded'
+			THEN media_metadata.download_timestamp ELSE excluded.download_timestamp END,
+		download_error = CASE WHEN media_metadata.download_status = 'downloaded' AND COALESCE(media_metadata.file_path, '') <> ''
+			AND excluded.download_status <> 'downloaded'
+			THEN media_metadata.download_error ELSE excluded.download_error END,
+		download_status = CASE WHEN media_metadata.download_status = 'downloaded' AND COALESCE(media_metadata.file_path, '') <> ''
+			AND excluded.download_status <> 'downloaded'
+			THEN media_metadata.download_status ELSE excluded.download_status END
 	`
 
 	var downloadTimestampUnix *int64

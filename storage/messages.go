@@ -47,16 +47,38 @@ func NewMessageStore(db *sql.DB) *MessageStore {
 	return &MessageStore{db: db}
 }
 
-// SaveMessage saves a WhatsApp message to the database.
-func (s *MessageStore) SaveMessage(msg Message) error {
-	query := `
-	INSERT OR REPLACE INTO messages
+// upsertMessageSQL saves a message, or refreshes the row it already has.
+//
+// It must stay an upsert: INSERT OR REPLACE deletes the old row first, which
+// cascades into message_reactions and media_metadata and resets edited_at and
+// deleted_at. Those two columns are never written here. The text of an edited
+// or deleted message is kept, and a placeholder ("[Image]") or an empty text
+// never replaces real content.
+const upsertMessageSQL = `
+	INSERT INTO messages
 	(id, chat_jid, sender_jid, text, timestamp, is_from_me, message_type)
 	VALUES (?, ?, ?, ?, ?, ?, ?)
+	ON CONFLICT(id) DO UPDATE SET
+		chat_jid = excluded.chat_jid,
+		sender_jid = excluded.sender_jid,
+		text = CASE
+			WHEN messages.edited_at IS NOT NULL OR messages.deleted_at IS NOT NULL THEN messages.text
+			WHEN COALESCE(messages.text, '') <> ''
+				AND (COALESCE(excluded.text, '') = '' OR excluded.text GLOB '[[]*]') THEN messages.text
+			ELSE excluded.text
+		END,
+		timestamp = excluded.timestamp,
+		is_from_me = excluded.is_from_me,
+		message_type = CASE
+			WHEN excluded.message_type = 'unknown' THEN messages.message_type
+			ELSE excluded.message_type
+		END
 	`
 
+// SaveMessage saves a WhatsApp message to the database.
+func (s *MessageStore) SaveMessage(msg Message) error {
 	_, err := s.db.Exec(
-		query,
+		upsertMessageSQL,
 		msg.ID,
 		msg.ChatJID,
 		msg.SenderJID,
@@ -84,11 +106,7 @@ func (s *MessageStore) SaveBulk(messages []Message) error {
 
 	defer tx.Rollback()
 
-	stmt, err := tx.Prepare(`
-	INSERT OR REPLACE INTO messages
-	(id, chat_jid, sender_jid, text, timestamp, is_from_me, message_type)
-	VALUES (?, ?, ?, ?, ?, ?, ?)
-	`)
+	stmt, err := tx.Prepare(upsertMessageSQL)
 	if err != nil {
 		return err
 	}

@@ -524,14 +524,15 @@ func (c *Client) handleMessage(evt *events.Message) {
 	}
 
 	if mediaMetadata != nil {
-		if err := c.mediaStore.SaveMediaMetadata(*mediaMetadata); err != nil {
+		needsDownload, err := c.saveMediaForDownload(*mediaMetadata)
+		if err != nil {
 			c.log.Errorf("Failed to save media metadata for %s: %v", info.ID, err)
 		} else {
 			c.log.Debugf("Saved media metadata for %s: type=%s, size=%d, status=%s",
 				info.ID, mediaMetadata.MimeType, mediaMetadata.FileSize, mediaMetadata.DownloadStatus)
 
 			// should auto-download?
-			if mediaMetadata.DownloadStatus == "pending" {
+			if needsDownload {
 				c.log.Infof("Auto-downloading %s media (%d bytes) from %s",
 					mediaType, mediaMetadata.FileSize, info.ID)
 
@@ -602,6 +603,24 @@ func (c *Client) handleMessage(evt *events.Message) {
 			c.log.Errorf("Failed to emit webhook event: %v", err)
 		}
 	}
+}
+
+// saveMediaForDownload saves media metadata and reports whether the file still
+// has to be fetched. Media already on disk keeps its state across a re-save,
+// so it must not be queued again: a failed download (expired CDN link) would
+// overwrite the good state.
+func (c *Client) saveMediaForDownload(meta storage.MediaMetadata) (bool, error) {
+	if err := c.mediaStore.SaveMediaMetadata(meta); err != nil {
+		return false, err
+	}
+	if meta.DownloadStatus != "pending" {
+		return false, nil
+	}
+	stored, err := c.mediaStore.GetMediaMetadata(meta.MessageID)
+	if err != nil {
+		return false, err
+	}
+	return stored != nil && stored.DownloadStatus == "pending", nil
 }
 
 // handleGroupInfo processes group info updates like name changes.
@@ -809,12 +828,13 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 		pendingDownloads := []storage.MediaMetadata{}
 
 		for _, mediaMetadata := range allMediaMetadata {
-			if err := c.mediaStore.SaveMediaMetadata(mediaMetadata); err != nil {
+			needsDownload, err := c.saveMediaForDownload(mediaMetadata)
+			if err != nil {
 				c.log.Warnf("Failed to save media metadata for %s: %v", mediaMetadata.MessageID, err)
 			} else {
 				savedCount++
 				// collect media that needs auto-download
-				if mediaMetadata.DownloadStatus == "pending" {
+				if needsDownload {
 					pendingDownloads = append(pendingDownloads, mediaMetadata)
 				}
 			}
