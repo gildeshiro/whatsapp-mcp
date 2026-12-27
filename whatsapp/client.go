@@ -36,6 +36,7 @@ type Client struct {
 	gpu              *gpuWhisper       // on-demand whisper worker when TRANSCRIBE_BACKEND=gpu
 	retry            *mediaRetryState  // phone re-upload fallback for expired CDN media
 	decryptSecret    decryptSecretFunc // decrypts secret-encrypted messages (edits)
+	version          *versionRefresher // reconnects after a "client outdated" (405) rejection
 	log              waLog.Logger
 	logFile          *rotatingFile
 	historySyncChans map[string]chan bool // tracks pending sync requests by chat JID
@@ -109,6 +110,7 @@ func NewClient(store *storage.MessageStore, mediaStore *storage.MediaStore, tran
 		transcribeConfig: LoadTranscribeConfig(),
 		retry:            newMediaRetryState(LoadMediaRetryConfig(), waClient.SendMediaRetryReceipt),
 		decryptSecret:    waClient.DecryptSecretEncryptedMessage,
+		version:          newVersionRefresher(waClient, logger),
 		log:              logger,
 		logFile:          logFile,
 		historySyncChans: make(map[string]chan bool),

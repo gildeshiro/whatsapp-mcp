@@ -11,6 +11,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	waHistorySync "go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/proto/waWeb"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 
@@ -30,7 +31,14 @@ func (c *Client) eventHandler(evt any) {
 		c.handlePushName(v)
 	case *events.Connected:
 		c.log.Infof("Connected to WhatsApp (JID: %s)", c.wa.Store.ID)
+		c.version.onConnected()
 		go c.repairSelfNamedChats(c.ctx)
+	case *events.ClientOutdated:
+		if c.IsLoggedIn() {
+			c.version.onOutdated(c.ctx, store.GetWAVersion())
+		} else {
+			c.log.Errorf("Client outdated while pairing: update whatsmeow and pair again")
+		}
 	case *events.Disconnected:
 		c.log.Warnf("Disconnected from WhatsApp")
 	case *events.QR:
