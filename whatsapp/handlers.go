@@ -30,6 +30,7 @@ func (c *Client) eventHandler(evt any) {
 		c.handlePushName(v)
 	case *events.Connected:
 		c.log.Infof("Connected to WhatsApp (JID: %s)", c.wa.Store.ID)
+		go c.repairSelfNamedChats(c.ctx)
 	case *events.Disconnected:
 		c.log.Warnf("Disconnected from WhatsApp")
 	case *events.QR:
@@ -167,7 +168,7 @@ func (c *Client) getSenderPushName(ctx context.Context, senderJID types.JID, mes
 
 // getChatInfo returns display names for a chat.
 // For groups it returns the group name. For DMs it returns both push name and contact name.
-func (c *Client) getChatInfo(ctx context.Context, chatJID types.JID, isGroup bool, messagePushName string) (pushName string, contactName string) {
+func (c *Client) getChatInfo(ctx context.Context, chatJID types.JID, isGroup bool, messagePushName string, isFromMe bool) (pushName string, contactName string) {
 	if isGroup {
 		// for groups, fetch group name (with caching)
 		groupName, err := c.getGroupInfoCached(ctx, chatJID)
@@ -193,8 +194,9 @@ func (c *Client) getChatInfo(ctx context.Context, chatJID types.JID, isGroup boo
 		}
 	}
 
-	// for DMs, push name comes from the message (if not from me)
-	if messagePushName != "" {
+	// for DMs, push name comes from the message, but only if the other side sent
+	// it: an outgoing message carries our own name
+	if messagePushName != "" && !isFromMe {
 		pushName = messagePushName
 	}
 
@@ -208,7 +210,7 @@ func (c *Client) processMessageData(ctx context.Context, data messageData) error
 	senderJID := c.normalizeJID(data.SenderJID)
 
 	// get chat info (group name or DM contact/push names)
-	chatPushName, chatContactName := c.getChatInfo(ctx, data.ChatJID, data.IsGroup, data.PushName)
+	chatPushName, chatContactName := c.getChatInfo(ctx, data.ChatJID, data.IsGroup, data.PushName, data.IsFromMe)
 
 	// save/update chat BEFORE message (for foreign key constraint)
 	chat := storage.Chat{
@@ -513,7 +515,7 @@ func (c *Client) handleMessage(evt *events.Message) {
 	// Emit webhook event if manager is configured
 	if c.webhookManager != nil {
 		// Get chat names for context
-		chatPushName, chatContactName := c.getChatInfo(ctx, data.ChatJID, data.IsGroup, data.PushName)
+		chatPushName, chatContactName := c.getChatInfo(ctx, data.ChatJID, data.IsGroup, data.PushName, data.IsFromMe)
 
 		// Determine the chat name to use (prefer contact name, fallback to push name)
 		chatName := chatContactName
@@ -524,7 +526,7 @@ func (c *Client) handleMessage(evt *events.Message) {
 		// For sender, get their info if not from me
 		var senderPushName, senderContactName string
 		if !data.IsFromMe {
-			senderPushName, senderContactName = c.getChatInfo(ctx, data.SenderJID, false, data.PushName)
+			senderPushName, senderContactName = c.getChatInfo(ctx, data.SenderJID, false, data.PushName, false)
 		}
 
 		msgWithNames := storage.MessageWithNames{
@@ -719,9 +721,13 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 					if msgData.Timestamp.After(existingChat.LastMessageTime) {
 						existingChat.LastMessageTime = msgData.Timestamp
 					}
+					// the first message may have been ours, which names no one
+					if existingChat.PushName == "" && !msgData.IsGroup && !msgData.IsFromMe {
+						existingChat.PushName = msgData.PushName
+					}
 				} else {
 					// create new chat entry (will be saved in batch later)
-					chatPushName, chatContactName := c.getChatInfo(ctx, msgData.ChatJID, msgData.IsGroup, msgData.PushName)
+					chatPushName, chatContactName := c.getChatInfo(ctx, msgData.ChatJID, msgData.IsGroup, msgData.PushName, msgData.IsFromMe)
 					chatMap[normalizedChatJID] = &storage.Chat{
 						JID:             normalizedChatJID,
 						PushName:        chatPushName,

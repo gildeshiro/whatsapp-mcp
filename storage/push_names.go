@@ -56,6 +56,21 @@ func (s *MessageStore) GetPushName(jid string) (string, error) {
 	return pushName, nil
 }
 
+// PushNameForUser returns the newest push name stored for user@server in any
+// device form ("123@lid" or "123:7@lid": push_names keeps the raw sender JID).
+// It returns an empty string if there is none.
+func (s *MessageStore) PushNameForUser(user, server string) (string, error) {
+	var pushName string
+	err := s.db.QueryRow(`
+		SELECT push_name FROM push_names
+		WHERE jid = ? OR jid GLOB ?
+		ORDER BY updated_at DESC LIMIT 1`, user+"@"+server, user+":*@"+server).Scan(&pushName)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return pushName, err
+}
+
 // LoadAllPushNames loads all push names into a map for fast lookup.
 // This is used during batch processing like history sync.
 func (s *MessageStore) LoadAllPushNames() (map[string]string, error) {

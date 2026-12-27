@@ -217,3 +217,38 @@ func (s *MessageStore) SearchChats(search string, limit int) ([]Chat, error) {
 
 	return chats, rows.Err()
 }
+
+// SelfNamedDMChats returns the DM chats whose push_name is exactly name, each
+// with its push_names entry ("" when there is none).
+func (s *MessageStore) SelfNamedDMChats(name string) (map[string]string, error) {
+	rows, err := s.db.Query(`
+		SELECT c.jid, COALESCE(pn.push_name, '')
+		FROM chats c LEFT JOIN push_names pn ON pn.jid = c.jid
+		WHERE c.is_group = 0 AND c.push_name = ?`, name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	chats := make(map[string]string)
+	for rows.Next() {
+		var jid, pushName string
+		if err := rows.Scan(&jid, &pushName); err != nil {
+			return nil, err
+		}
+		chats[jid] = pushName
+	}
+	return chats, rows.Err()
+}
+
+// SetChatPushName replaces a chat's push_name while it still equals expected,
+// so a name written meanwhile by a live message wins. Unlike SaveChat it can
+// clear the name; it stores an empty string, not NULL, which chat readers cannot scan.
+func (s *MessageStore) SetChatPushName(jid, expected, name string) (bool, error) {
+	res, err := s.db.Exec(`UPDATE chats SET push_name = ? WHERE jid = ? AND push_name = ?`, name, jid, expected)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
