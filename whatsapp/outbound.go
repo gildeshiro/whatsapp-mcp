@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -56,7 +57,7 @@ func (c *Client) SendFile(ctx context.Context, chatJID, filePath, caption string
 
 	resp, err := c.wa.SendMessage(ctx, targetJID, msg)
 	if err != nil {
-		return "", fmt.Errorf("failed to send %s: %w", kind, err)
+		return "", fmt.Errorf("failed to send %s: %w", kind, sendError(chatJID, err))
 	}
 
 	c.persistOutboundMedia(resp, chatJID, kind.String(), caption)
@@ -134,7 +135,7 @@ func (c *Client) SendAudioMessage(ctx context.Context, chatJID, audioPath string
 		AudioMessage: audioMsg,
 	})
 	if err != nil {
-		return "", fmt.Errorf("failed to send voice note: %w", err)
+		return "", fmt.Errorf("failed to send voice note: %w", sendError(chatJID, err))
 	}
 
 	c.persistOutboundMedia(resp, chatJID, "ptt", "")
@@ -278,7 +279,7 @@ func (c *Client) SendReaction(ctx context.Context, chatJID, messageID, senderJID
 	msg := c.wa.BuildReaction(chat, sender, types.MessageID(messageID), emoji)
 	resp, err := c.wa.SendMessage(ctx, chat, msg)
 	if err != nil {
-		return fmt.Errorf("failed to send reaction: %w", err)
+		return fmt.Errorf("failed to send reaction: %w", sendError(chatJID, err))
 	}
 
 	// Mirror the reaction locally so readers see the same state. The reactor
@@ -357,7 +358,7 @@ func (c *Client) EditMessage(ctx context.Context, chatJID, messageID, newText st
 
 	resp, err := c.wa.SendMessage(ctx, chat, editMsg)
 	if err != nil {
-		return fmt.Errorf("failed to edit message: %w", err)
+		return fmt.Errorf("failed to edit message: %w", sendError(chatJID, err))
 	}
 
 	if err := c.store.MarkMessageEdited(messageID, newText, resp.Timestamp); err != nil {
@@ -397,7 +398,7 @@ func (c *Client) DeleteMessage(ctx context.Context, chatJID, messageID, senderJI
 
 	resp, err := c.wa.SendMessage(ctx, chat, c.wa.BuildRevoke(chat, sender, types.MessageID(messageID)))
 	if err != nil {
-		return fmt.Errorf("failed to revoke message: %w", err)
+		return fmt.Errorf("failed to revoke message: %w", sendError(chatJID, err))
 	}
 
 	if err := c.store.MarkMessageDeleted(messageID, resp.Timestamp); err != nil {
@@ -406,4 +407,12 @@ func (c *Client) DeleteMessage(ctx context.Context, chatJID, messageID, senderJI
 
 	c.log.Infof("Revoked message %s in chat %s", messageID, chatJID)
 	return nil
+}
+
+// sendError explains the send failures the caller can act on.
+func sendError(chatJID string, err error) error {
+	if errors.Is(err, whatsmeow.ErrRecipientNotOnWhatsApp) {
+		return fmt.Errorf("%s has no WhatsApp account, nothing was sent (check the number with check_numbers): %w", chatJID, err)
+	}
+	return err
 }

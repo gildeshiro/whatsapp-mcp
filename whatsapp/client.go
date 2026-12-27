@@ -204,7 +204,7 @@ func (c *Client) SendTextMessage(ctx context.Context, chatJID string, text strin
 	})
 
 	if err != nil {
-		return err
+		return sendError(chatJID, err)
 	}
 
 	c.store.SaveMessage(storage.Message{
