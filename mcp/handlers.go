@@ -66,13 +66,18 @@ func (m *MCPServer) formatTime(t time.Time) string {
 	return m.toLocalTime(t).Format("15:04:05")
 }
 
-// parseTimestamp converts an ISO 8601 timestamp string to time.Time in the server's timezone.
-// It supports the formats: "2006-01-02T15:04:05", "2006-01-02 15:04:05", "2006-01-02".
+// parseTimestamp converts an ISO 8601 timestamp string to time.Time. A date
+// with an optional time ("2006-01-02T15:04:05", "2006-01-02 15:04") is read in
+// the server's timezone, unless it ends in "Z" or an offset ("-03:00",
+// "-0300"). Fractional seconds are accepted.
 func (m *MCPServer) parseTimestamp(timestampStr string) (time.Time, error) {
-	formats := []string{
-		"2006-01-02T15:04:05",
-		"2006-01-02 15:04:05",
-		"2006-01-02",
+	formats := []string{"2006-01-02"}
+	for _, separator := range []string{"T", " "} {
+		for _, clock := range []string{"15:04:05", "15:04"} {
+			for _, zone := range []string{"", "Z07:00", "Z0700"} {
+				formats = append(formats, "2006-01-02"+separator+clock+zone)
+			}
+		}
 	}
 
 	for _, format := range formats {
@@ -81,7 +86,7 @@ func (m *MCPServer) parseTimestamp(timestampStr string) (time.Time, error) {
 		}
 	}
 
-	return time.Time{}, fmt.Errorf("invalid timestamp format: %s (expected ISO 8601 like '2006-01-02T15:04:05' or '2006-01-02')", timestampStr)
+	return time.Time{}, fmt.Errorf("invalid timestamp format: %s (expected ISO 8601 like '2006-01-02T15:04:05', '2006-01-02T15:04:05-03:00' or '2006-01-02')", timestampStr)
 }
 
 // detectPatternType determines whether a search query should use GLOB matching.
