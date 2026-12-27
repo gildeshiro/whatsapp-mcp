@@ -83,6 +83,24 @@ func popQRImage(qrPath string) {
 	log.Printf("popQRImage: viewer launched for %s", abs)
 }
 
+// healthHandler reports 200 only while there is a stored session and a live
+// connection. The session alone says nothing: it outlives network drops and a
+// "client outdated" (405) rejection.
+func healthHandler(status interface {
+	IsLoggedIn() bool
+	IsConnected() bool
+}) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if status.IsLoggedIn() && status.IsConnected() {
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte("OK"))
+		} else {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte("WhatsApp not connected"))
+		}
+	}
+}
+
 // TODO: cleanup main entry
 // TODO: move dotenv loading to a separate package
 // TODO: move services initialization to a separate package
@@ -238,15 +256,7 @@ func main() {
 
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		if waClient.IsLoggedIn() {
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte("OK"))
-		} else {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			w.Write([]byte("WhatsApp not connected"))
-		}
-	})
+	mux.HandleFunc("/health", healthHandler(waClient))
 
 	streamableServer := server.NewStreamableHTTPServer(
 		mcpServer.GetServer(),

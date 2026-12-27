@@ -143,6 +143,12 @@ func (c *Client) IsLoggedIn() bool {
 	return c.wa.Store.ID != nil
 }
 
+// IsConnected reports whether the connection to WhatsApp is up and
+// authenticated. IsLoggedIn only says that a session is stored.
+func (c *Client) IsConnected() bool {
+	return c.wa.IsConnected() && c.wa.IsLoggedIn()
+}
+
 // Connect establishes a connection to WhatsApp.
 func (c *Client) Connect() error {
 	return c.wa.Connect()
