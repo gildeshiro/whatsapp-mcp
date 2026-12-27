@@ -366,6 +366,12 @@ func (c *Client) handleMessage(evt *events.Message) {
 	c.log.Debugf("Received message: %s from %s in %s",
 		info.ID, info.Sender, info.Chat)
 
+	// status posts are messages of the status@broadcast chat, not conversations
+	if info.Chat == types.StatusBroadcastJID {
+		c.log.Debugf("Skipping status post %s", info.ID)
+		return
+	}
+
 	// skip internal protocol messages (encryption key distribution)
 	if evt.Message.GetSenderKeyDistributionMessage() != nil {
 		c.log.Debugf("Skipping sender key distribution message (internal protocol)")
@@ -656,6 +662,9 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 		chatJID, err := types.ParseJID(conv.GetID())
 		if err != nil {
 			c.log.Errorf("Failed to parse JID: %v", err)
+			continue
+		}
+		if chatJID == types.StatusBroadcastJID {
 			continue
 		}
 
