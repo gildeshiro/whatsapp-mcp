@@ -44,6 +44,14 @@ type Client struct {
 	cancel           context.CancelFunc   // cancel function to stop all goroutines
 }
 
+// authDBDSN returns the connection string of whatsmeow's session database.
+// _txlock=immediate takes the write lock at BEGIN: whatsmeow's transactions
+// read and then write, and SQLite fails that upgrade with SQLITE_BUSY without
+// waiting for busy_timeout.
+func authDBDSN(path string) string {
+	return "file:" + path + "?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_txlock=immediate"
+}
+
 // NewClient creates a new WhatsApp client with the given configuration.
 func NewClient(store *storage.MessageStore, mediaStore *storage.MediaStore, transcriptStore *storage.TranscriptStore, labelStore *storage.LabelStore, webhookManager WebhookManager, logLevel string) (*Client, error) {
 	// validate log level, default to INFO if invalid
@@ -74,7 +82,7 @@ func NewClient(store *storage.MessageStore, mediaStore *storage.MediaStore, tran
 
 	ctx := context.Background()
 
-	container, err := sqlstore.New(ctx, "sqlite", "file:"+paths.WhatsAppAuthDBPath+"?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)", logger)
+	container, err := sqlstore.New(ctx, "sqlite", authDBDSN(paths.WhatsAppAuthDBPath), logger)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create sqlstore: %w", err)
 	}
