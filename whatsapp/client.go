@@ -3,7 +3,6 @@ package whatsapp
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -38,66 +37,22 @@ type Client struct {
 	retry            *mediaRetryState  // phone re-upload fallback for expired CDN media
 	decryptSecret    decryptSecretFunc // decrypts secret-encrypted messages (edits)
 	log              waLog.Logger
-	logFile          *os.File
+	logFile          *rotatingFile
 	historySyncChans map[string]chan bool // tracks pending sync requests by chat JID
 	historySyncMux   sync.Mutex           // protects the map
 	ctx              context.Context      // client lifecycle context
 	cancel           context.CancelFunc   // cancel function to stop all goroutines
 }
 
-// fileLogger wraps a logger to write to both stdout and a file.
-type fileLogger struct {
-	base waLog.Logger
-	file *os.File
-}
-
-// Errorf logs an error message to both stdout and file.
-func (l *fileLogger) Errorf(msg string, args ...any) {
-	l.base.Errorf(msg, args...)
-	fmt.Fprintf(l.file, "[ERROR] "+msg+"\n", args...)
-}
-
-// Warnf logs a warning message to both stdout and file.
-func (l *fileLogger) Warnf(msg string, args ...any) {
-	l.base.Warnf(msg, args...)
-	fmt.Fprintf(l.file, "[WARN] "+msg+"\n", args...)
-}
-
-// Infof logs an info message to both stdout and file.
-func (l *fileLogger) Infof(msg string, args ...any) {
-	l.base.Infof(msg, args...)
-	fmt.Fprintf(l.file, "[INFO] "+msg+"\n", args...)
-}
-
-// Debugf logs a debug message to both stdout and file.
-func (l *fileLogger) Debugf(msg string, args ...any) {
-	l.base.Debugf(msg, args...)
-	fmt.Fprintf(l.file, "[DEBUG] "+msg+"\n", args...)
-}
-
-// Sub creates a sub-logger for a specific module.
-func (l *fileLogger) Sub(module string) waLog.Logger {
-	return &fileLogger{
-		base: l.base.Sub(module),
-		file: l.file,
-	}
-}
-
 // NewClient creates a new WhatsApp client with the given configuration.
 func NewClient(store *storage.MessageStore, mediaStore *storage.MediaStore, transcriptStore *storage.TranscriptStore, labelStore *storage.LabelStore, webhookManager WebhookManager, logLevel string) (*Client, error) {
 	// validate log level, default to INFO if invalid
-	validLevels := map[string]bool{
-		"DEBUG": true,
-		"INFO":  true,
-		"WARN":  true,
-		"ERROR": true,
-	}
-	if !validLevels[logLevel] {
+	if _, ok := logLevels[logLevel]; !ok {
 		logLevel = "INFO"
 	}
 
 	// create log file in data directory
-	logFile, err := os.OpenFile(paths.WhatsAppLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
+	logFile, err := openRotatingFile(paths.WhatsAppLogPath, logMaxSize, logBackups)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open log file: %w", err)
 	}
@@ -106,10 +61,7 @@ func NewClient(store *storage.MessageStore, mediaStore *storage.MediaStore, tran
 	baseLogger := waLog.Stdout("whatsapp", logLevel, true)
 
 	// Wrap with file logger
-	logger := &fileLogger{
-		base: baseLogger,
-		file: logFile,
-	}
+	logger := newFileLogger(baseLogger, logFile, logLevel)
 
 	logger.Infof("Initializing WhatsApp client with log level: %s (logging to %s)", logLevel, paths.WhatsAppLogPath)
 
