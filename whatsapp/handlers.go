@@ -277,36 +277,15 @@ func (c *Client) parseHistoryMessage(chatJID types.JID, msg *waWeb.WebMessageInf
 			return nil
 		}
 
-		text := extractText(msg.GetMessage())
+		text := messageText(msg.GetMessage())
 		if text == "" {
-			message := msg.GetMessage()
 			// skip nil messages (can happen with deleted or corrupted messages, idk TODO: check)
-			if message == nil {
+			if msg.GetMessage() == nil {
 				c.log.Debugf("Skipping nil message in history")
 				return nil
 			}
-			if message.GetImageMessage() != nil {
-				text = "[Image]"
-			} else if message.GetVideoMessage() != nil {
-				text = "[Video]"
-			} else if message.GetAudioMessage() != nil {
-				text = "[Audio]"
-			} else if message.GetDocumentMessage() != nil {
-				text = "[Document]"
-			} else if message.GetStickerMessage() != nil {
-				text = "[Sticker]"
-			} else if message.GetContactMessage() != nil || message.GetContactsArrayMessage() != nil {
-				text = "[Contact]"
-			} else if message.GetLocationMessage() != nil || message.GetLiveLocationMessage() != nil {
-				text = "[Location]"
-			} else if message.GetReactionMessage() != nil || message.GetEncReactionMessage() != nil {
-				text = "[Reaction]"
-			} else if message.GetProtocolMessage() != nil {
-				text = "[Protocol]"
-			} else {
-				c.log.Warnf("unknown message type in history: %v", message)
-				text = "[Unknown message type]"
-			}
+			c.log.Warnf("unknown message type in history: %v", msg.GetMessage())
+			text = "[Unknown message type]"
 		}
 
 		return &messageData{
@@ -391,22 +370,9 @@ func (c *Client) handleMessage(evt *events.Message) {
 		return
 	}
 
-	// Inbound edit: whatsmeow has already unwrapped the EditedMessage; the new
-	// content is on evt.Message and info.ID is the *original* message ID.
-	// Update the existing row's text and stamp edited_at -- do not insert a
-	// new row. This keeps the local store in sync with what the WhatsApp app
-	// itself shows ("edited" tag on the original bubble).
-	if evt.IsEdit {
-		newText := extractText(evt.Message)
-		if err := c.store.MarkMessageEdited(info.ID, newText, info.Timestamp); err != nil {
-			if !errors.Is(err, sql.ErrNoRows) {
-				c.log.Errorf("Failed to apply edit for %s: %v", info.ID, err)
-			} else {
-				c.log.Debugf("Edit arrived for unknown message %s (not in local cache)", info.ID)
-			}
-			return
-		}
-		c.log.Infof("Applied edit to message %s in chat %s", info.ID, info.Chat)
+	// Inbound edit: update the original row instead of inserting a new one, so
+	// the local store matches what the WhatsApp app shows.
+	if c.handleEdit(ctx, evt) {
 		return
 	}
 
@@ -474,31 +440,11 @@ func (c *Client) handleMessage(evt *events.Message) {
 		return
 	}
 
-	text := extractText(evt.Message)
+	text := messageText(evt.Message)
 	if text == "" {
-		if evt.Message.GetImageMessage() != nil {
-			text = "[Image]"
-		} else if evt.Message.GetVideoMessage() != nil {
-			text = "[Video]"
-		} else if evt.Message.GetAudioMessage() != nil {
-			text = "[Audio]"
-		} else if evt.Message.GetDocumentMessage() != nil {
-			text = "[Document]"
-		} else if evt.Message.GetStickerMessage() != nil {
-			text = "[Sticker]"
-		} else if evt.Message.GetContactMessage() != nil || evt.Message.GetContactsArrayMessage() != nil {
-			text = "[Contact]"
-		} else if evt.Message.GetLocationMessage() != nil || evt.Message.GetLiveLocationMessage() != nil {
-			text = "[Location]"
-		} else if evt.Message.GetReactionMessage() != nil || evt.Message.GetEncReactionMessage() != nil {
-			text = "[Reaction]"
-		} else if evt.Message.GetProtocolMessage() != nil {
-			text = "[Protocol]"
-		} else {
-			// log the actual message for debugging truly unknown types
-			c.log.Warnf("unknown message type: %v", evt.Message)
-			text = "[Unknown message type]"
-		}
+		// log the actual message for debugging truly unknown types
+		c.log.Warnf("unknown message type: %v", evt.Message)
+		text = "[Unknown message type]"
 	}
 
 	data := messageData{
@@ -1045,6 +991,35 @@ func extractText(msg *waE2E.Message) string {
 		return doc.GetCaption()
 	}
 
+	return ""
+}
+
+// messageText returns the text of a message, or a placeholder naming its type
+// when it has none. It returns "" for types it does not know.
+func messageText(msg *waE2E.Message) string {
+	if text := extractText(msg); text != "" {
+		return text
+	}
+	switch {
+	case msg.GetImageMessage() != nil:
+		return "[Image]"
+	case msg.GetVideoMessage() != nil:
+		return "[Video]"
+	case msg.GetAudioMessage() != nil:
+		return "[Audio]"
+	case msg.GetDocumentMessage() != nil:
+		return "[Document]"
+	case msg.GetStickerMessage() != nil:
+		return "[Sticker]"
+	case msg.GetContactMessage() != nil || msg.GetContactsArrayMessage() != nil:
+		return "[Contact]"
+	case msg.GetLocationMessage() != nil || msg.GetLiveLocationMessage() != nil:
+		return "[Location]"
+	case msg.GetReactionMessage() != nil || msg.GetEncReactionMessage() != nil:
+		return "[Reaction]"
+	case msg.GetProtocolMessage() != nil:
+		return "[Protocol]"
+	}
 	return ""
 }
 
